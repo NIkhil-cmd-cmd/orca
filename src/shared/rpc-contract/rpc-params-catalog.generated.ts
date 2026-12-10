@@ -1160,6 +1160,7 @@ import {
   WebhooksList
 } from './webhooks-params'
 import {
+  WorkspaceCleanupApplyRulesParams,
   WorkspaceCleanupCodexHistoryDiskUsageParams,
   WorkspaceCleanupPreviewParams,
   WorkspaceCleanupReleaseCodexHistoryDiskUsageParams,
@@ -2509,6 +2510,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'webhooks.rotate': WebhookRotate,
   'webhooks.sample': WebhookSample,
   'webhooks.secret': WebhookSecret,
+  'workspaceCleanup.applyRules': WorkspaceCleanupApplyRulesParams,
   'workspaceCleanup.codexHistoryDiskUsage': WorkspaceCleanupCodexHistoryDiskUsageParams,
   'workspaceCleanup.getCachedScan': null,
   'workspaceCleanup.orcaChatHistoryDiskUsage': null,

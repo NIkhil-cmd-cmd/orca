@@ -1292,6 +1292,7 @@
     "updater.restartImpact",
     "usage.call",
     "webhooks.call",
+    "workspaceCleanup.applyRules",
     "workspaceCleanup.codexHistoryDiskUsage",
     "workspaceCleanup.getCachedScan",
     "workspaceCleanup.orcaChatHistoryDiskUsage",
