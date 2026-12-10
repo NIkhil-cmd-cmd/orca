@@ -33,6 +33,8 @@ export type SendBotRequestArgs = ActingMail & {
   held?: (() => void)[]
   /** Commits with the request's admission, before anyone is woken for it. */
   onAdmitted?: () => void
+  /** Refuses, just before storing, a sender that is no longer the caller the call was proven as. */
+  revalidateSender?: () => void
   /** Orca picked the addressed chat (`--item`'s, a maker comment's); the sender didn't name it. */
   chatPicked?: boolean
   /** Fall back to Home Chat at admission if the addressed chat is confirmed closed. */

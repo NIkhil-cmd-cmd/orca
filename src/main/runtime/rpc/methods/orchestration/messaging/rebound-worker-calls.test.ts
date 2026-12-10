@@ -14,6 +14,7 @@ import { RpcDispatcher } from '../../../dispatcher'
 import { ORCHESTRATION_METHODS } from '../orchestration'
 import { ORCHESTRATION_CONTRACT_VERSION } from '../../../../../../shared/orchestration/orchestration-runtime-capabilities'
 import { createOrchestrationRpcHarness } from '../rpc-test-harness'
+import { createRootDispatch } from '../../../../orchestration/db/root-dispatch-test-fixture'
 
 const BRIEF_HANDLE = 'term_brief-before-reboot'
 const NEW_HANDLE = 'term_resumed-after-reboot'
@@ -175,6 +176,57 @@ describe('a terminal worker rebound after a restart, calling under its brief han
 
       await expect(status(runId)).rejects.toMatchObject({ code: 'consumer_fenced' })
       expect(db.getDispatchContextById(dispatchId)?.progress_note).toBeNull()
+    })
+  })
+
+  describe('an immediate send to another Dispatch', () => {
+    const PEER_PANE = 'tab_peer:55555555-5555-4555-8555-555555555555'
+    const sendNow = (peerDispatchId: string) =>
+      harness.call(
+        'orchestration.send',
+        {
+          from: BRIEF_HANDLE,
+          to: `dispatch:${peerDispatchId}`,
+          type: 'status',
+          subject: 'heads up',
+          delivery: 'immediate'
+        },
+        workerEnv()
+      )
+    const peerMail = (peerDispatchId: string) =>
+      db.getUnreadMessages(`dispatch:${peerDispatchId}`).map((m) => m.subject)
+
+    function setupPeer(replaceDuringAdmission: boolean): string {
+      setup()
+      const peer = createRootDispatch(
+        db,
+        db.createTask({ spec: 'peer' }).id,
+        'term_peer',
+        PEER_PANE
+      )
+      // The peer's terminal is idle and takes mail now.
+      vi.spyOn(runtime, 'readTerminalMailHold').mockReturnValue(null)
+      vi.spyOn(runtime, 'readSleepingMailHold').mockImplementation(async () => {
+        if (replaceDuringAdmission) {
+          liveProcess = 'pty-resumed:inc-replacement'
+        }
+        return null
+      })
+      return peer.id
+    }
+
+    it('stores nothing once its terminal runs another process during admission', async () => {
+      const peerDispatchId = setupPeer(true)
+
+      await expect(sendNow(peerDispatchId)).rejects.toMatchObject({ code: 'consumer_fenced' })
+      expect(peerMail(peerDispatchId)).toEqual([])
+    })
+
+    it('sends while its binding holds (control)', async () => {
+      const peerDispatchId = setupPeer(false)
+
+      await sendNow(peerDispatchId)
+      expect(peerMail(peerDispatchId)).toEqual(['heads up'])
     })
   })
 

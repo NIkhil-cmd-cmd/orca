@@ -10,6 +10,7 @@ import {
 } from './peer-run-access'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import {
+  refuseMovedReboundCaller,
   resolveReboundWorkerCaller,
   type ReboundWorkerCaller
 } from '../../../../orchestration/workers/reports/rebound-worker-caller'
@@ -122,11 +123,16 @@ export function checkDeclaredOrchestrationAccess(
 }
 
 // The rebound caller each checked call proved; only the access check below sets one.
-const reboundCallers = new WeakMap<RpcContext, ReboundWorkerCaller>()
+const reboundCallers = new WeakMap<object, ReboundWorkerCaller>()
 
 /** The restart-rebound worker binding this checked call is pinned to, if its caller was one. */
-export function reboundCallerOf(ctx: RpcContext): ReboundWorkerCaller | undefined {
+export function reboundCallerOf(ctx: object): ReboundWorkerCaller | undefined {
   return reboundCallers.get(ctx)
+}
+
+/** Refuses a checked call whose rebound caller moved since the access check, before an effect. */
+export function revalidateReboundCaller(ctx: object): void {
+  refuseMovedReboundCaller(reboundCallers.get(ctx))
 }
 
 /** A worker a restart resume rebound acts as the terminal it runs in now, under the handle its brief

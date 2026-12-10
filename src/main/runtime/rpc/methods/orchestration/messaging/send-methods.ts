@@ -190,7 +190,7 @@ export const ORCHESTRATION_SEND_METHODS = [
         sendWarnings.length > 0 ? { ...receipt, warnings: sendWarnings } : receipt
 
       // Proven again after the waits above, before this send writes anything.
-      refuseMovedReboundCaller(reporter)
+      refuseMovedReboundCaller(reporter.rebound)
       if (!isGroupAddress(to)) {
         const passiveNote = recordWorkerStatusNoteIfOwnCoordinator(
           { db, dispatchId: routing.dispatchId, finished: Boolean(finished), from, senderPaneKey },

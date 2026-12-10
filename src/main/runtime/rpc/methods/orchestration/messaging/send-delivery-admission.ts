@@ -15,6 +15,7 @@ import {
 import { assertDispatchMailboxDeliverable, type SendRecipientWarning } from './recipient-routing'
 import { withDeliveryHoldWarning } from './send-delivery-hold'
 import { followThroughWorkerReport, settledDispatchId } from './settled-worker-follow-through'
+import { revalidateReboundCaller } from '../access/orchestration-method-access'
 
 function readUnreadableHold(
   runtime: Pick<OrcaRuntimeService, 'readTerminalMailHold'>,
@@ -153,9 +154,17 @@ export function admitPointToPointDelivery(
 ): boolean | Promise<boolean> {
   const type = params.type ?? 'status'
   const { runtime } = ctx
-  return !federated && params.delivery === 'immediate'
-    ? admitImmediateDispatchDelivery(ctx, to, type, dispatchId)
-    : admitQueuedTerminalDelivery(runtime, runtime.getOrchestrationDb(), to, type, federated)
+  const admitted =
+    !federated && params.delivery === 'immediate'
+      ? admitImmediateDispatchDelivery(ctx, to, type, dispatchId)
+      : admitQueuedTerminalDelivery(runtime, runtime.getOrchestrationDb(), to, type, federated)
+  // A restart-rebound sender is proven again after the wait, before its mail is stored.
+  return admitted instanceof Promise
+    ? admitted.then((taken) => {
+        revalidateReboundCaller(ctx)
+        return taken
+      })
+    : admitted
 }
 
 export function finishPointToPointReceipt(

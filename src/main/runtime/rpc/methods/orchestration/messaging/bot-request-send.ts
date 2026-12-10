@@ -44,6 +44,7 @@ import { handoffMailbox } from '../../../../orchestration/dock/worker-dock-deleg
 import { statusNoteInstead } from './bot-status-note'
 import { groupRequestChat } from './bot-group-request-chat'
 import type { SendBotRequestArgs, SendParamsInput } from './bot-request-send-args'
+import { revalidateReboundCaller } from '../access/orchestration-method-access'
 
 /** Mail that reaches a bot, by any address, is held to who the sending turn is for; null for other mail. */
 export async function sendToBot(
@@ -82,6 +83,9 @@ export async function sendToBot(
   if (!acting) {
     return null
   }
+  // A restart-rebound worker is proven again after these waits, and once more before storing.
+  const revalidateSender = () => revalidateReboundCaller(context)
+  revalidateSender()
   const note = await statusNoteInstead(context, mail, acting, receiving)
   if (note) {
     return note
@@ -96,6 +100,7 @@ export async function sendToBot(
     senderRunId: mail.routing.run?.id,
     senderPaneKey: mail.sender.paneKey ?? undefined,
     recordMutationReceipt: context.recordMutationReceipt,
+    revalidateSender,
     ...(mail.holdNudge ? { held } : {})
   })
   return { receipt, nudge: () => held.splice(0).forEach((nudge) => nudge()) }
@@ -245,6 +250,7 @@ async function admitBotRequestMail(
     }
     // The bot may have been paused or removed while the Chat was found.
     check(landsInOtherChat)
+    args.revalidateSender?.()
     runtimeBotGroups(runtime).assertPeerScope(groupScope)
     const mail = {
       id: messageId,
