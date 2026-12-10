@@ -23,6 +23,7 @@ import {
   type ActingSender,
   type ReceivingBot
 } from './bot-recipient'
+import { revalidateReboundCaller } from '../access/orchestration-method-access'
 
 export type BotStatusNoteReceipt = {
   recorded: { item: number; bot: string }
@@ -125,10 +126,16 @@ export async function statusNoteInstead(
     const asker = { id: target.id, name: target.name, sessionId: askerSessionId }
     await assertNoWaitingAsk(runtime.getOrchestrationDb(), store, asker, bot.id, sessionId, named)
   }
-  const receipt = await recordBotStatusNote(runtime, { ...acting, bot, sessionId }, target, {
-    ...mail.params,
-    images: mail.images
-  })
+  const receipt = await recordBotStatusNote(
+    runtime,
+    { ...acting, bot, sessionId },
+    target,
+    context,
+    {
+      ...mail.params,
+      images: mail.images
+    }
+  )
   context.recordMutationReceipt?.(receipt)
   return { receipt, nudge: () => {} }
 }
@@ -137,6 +144,7 @@ async function recordBotStatusNote(
   runtime: OrcaRuntimeService,
   acting: ActingSender & { bot: Bot; sessionId: string },
   target: Bot,
+  context: RpcContext,
   mail: StatusMail
 ): Promise<BotStatusNoteReceipt> {
   if (mail.images?.length) {
@@ -144,6 +152,8 @@ async function recordBotStatusNote(
   }
   const store = runtime.botItems.store()
   const item = await statusItem(runtime, store, acting, mail.item)
+  // A restart-rebound sender is proven again after the item lookup, before the comment is stored.
+  revalidateReboundCaller(context)
   const text = `Status from ${acting.bot.name} for ${target.name}: ${mail.subject}${mail.body?.trim() ? `\n\n${mail.body}` : ''}`
   await store.orcaComment(item.uid, text, 'bot-status')
   const owner = runtime.bots.list().find((bot) => bot.id === item.ownerBotId)?.name ?? 'its bot'

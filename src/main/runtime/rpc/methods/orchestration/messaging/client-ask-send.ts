@@ -54,6 +54,8 @@ export async function sendClientAsk(args: {
   attestedCaller: OrchestrationCompatibilityCallerAuthority | undefined
   orchestrationMutation: { callerFingerprint: string; requestId: string } | undefined
   recordMutationReceipt: ((receipt: unknown) => void) | undefined
+  /** Refuses a sender that is no longer the caller the call was proven as. */
+  revalidateCaller: () => void
 }): Promise<unknown> {
   const { params, runtime } = args
   const to = params.to
@@ -92,6 +94,7 @@ export async function sendClientAsk(args: {
     sessionCallerOf(args.orchestrationCaller)?.sessionId
   )
   const askers = await peerMailSendingAskers(runtime, args.orchestrationCaller, caller, { to })
+  args.revalidateCaller()
   const cardFor = (
     computer: { installationId: string; computer: string },
     bots?: readonly { id: string; name: string }[]
@@ -146,6 +149,7 @@ export async function sendClientAsk(args: {
     rootSession: clientAskRootSession(db, caller.address)
   }
   await bindGroupPeerMail(id)
+  args.revalidateCaller()
   if (type.data === 'question') {
     // Kept until its answer or notice comes back, so an ended pairing can tell the asker none will;
     // recorded first, as `send --on` does, and forgotten if the queue refuses it.

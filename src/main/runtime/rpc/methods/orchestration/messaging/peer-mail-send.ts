@@ -33,6 +33,7 @@ import {
   forgetPeerQuestionOut,
   recordPeerQuestionOut
 } from '../../../../orchestration/federation/peer-mail/peer-questions-out'
+import { revalidateReboundCaller } from '../access/orchestration-method-access'
 
 const NOTHING_SENT = { effectsApplied: false } as const
 
@@ -44,6 +45,8 @@ export async function sendPeerMail(args: {
   attestedCaller: OrchestrationCompatibilityCallerAuthority | undefined
   orchestrationMutation: { callerFingerprint: string; requestId: string } | undefined
   recordMutationReceipt: ((receipt: unknown) => void) | undefined
+  /** Refuses a sender that is no longer the caller the call was proven as. */
+  revalidateCaller: () => void
 }): Promise<unknown> {
   const { params, runtime } = args
   const to = params.to
@@ -82,6 +85,7 @@ export async function sendPeerMail(args: {
     ...params,
     to
   })
+  args.revalidateCaller()
   const conversation = runtime.getOrchestrationDb().openHomePeerMailConversation({
     environmentId: server.environmentId,
     peerFingerprint: peerMailPairing(server),
@@ -104,6 +108,7 @@ export async function sendPeerMail(args: {
       : []
   const db = runtime.getOrchestrationDb()
   await bindGroupPeerMail(id)
+  args.revalidateCaller()
   if (type === 'question') {
     // Kept until its answer or notice comes back, so an unpair can tell the asker none will;
     // recorded first, so an answer pulled before delivery returns still settles it.
@@ -165,9 +170,12 @@ export function withPeerMailSend<R>(
       return await send(params, ctx)
     }
     const attested = ctx.orchestrationCompatibilityCallerAuthority
+    // A restart-rebound sender is proven again after each wait, before the paired send's effects.
+    const revalidateCaller = () => revalidateReboundCaller(ctx)
     if (onClient !== undefined) {
       return sendClientAsk({
         params: { ...params, onClient },
+        revalidateCaller,
         runtime: ctx.runtime,
         orchestrationCaller: ctx.orchestrationCaller,
         attestedCaller: attested?.terminalHandle === params.from ? attested : undefined,
@@ -180,6 +188,7 @@ export function withPeerMailSend<R>(
     }
     return await sendPeerMail({
       params: { ...params, on },
+      revalidateCaller,
       runtime: ctx.runtime,
       orchestrationCaller: ctx.orchestrationCaller,
       attestedCaller: attested?.terminalHandle === params.from ? attested : undefined,
