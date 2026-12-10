@@ -72,7 +72,7 @@ async function nextNotice(
       return null
     }
     if (signals?.disk && isDiskAlmostFull(signals.disk)) {
-      return { id: 'disk-almost-full' }
+      return { id: 'disk-almost-full', freeBytes: signals.disk.freeBytes }
     }
   }
   if (
