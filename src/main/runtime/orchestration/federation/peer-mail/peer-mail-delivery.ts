@@ -188,7 +188,10 @@ export async function deliverPeerMail(
     attachments?: readonly string[]
     sender: PeerMailSender
     askers?: readonly BotRequestAsker[]
-  }
+  },
+  /** Refuses the send, just before its frame is written, once the sender is no longer the caller
+   *  the call was proven as. */
+  revalidateCaller?: () => void
 ): Promise<z.infer<typeof PeerMailDeliveryHeld>[]> {
   const result = await runtime.callOrchestrationWorkerServer(
     server.environmentId,
@@ -213,7 +216,10 @@ export async function deliverPeerMail(
     },
     DELIVER_TIMEOUT_MS,
     undefined,
-    { expectedEnvironmentPairingRevision: server.pairingRevision }
+    {
+      expectedEnvironmentPairingRevision: server.pairingRevision,
+      ...(revalidateCaller ? { prepareGuard: async () => revalidateCaller } : {})
+    }
   )
   const warnings = PeerMailDeliverResult.safeParse(result).data?.warnings ?? []
   return warnings.flatMap((warning) => PeerMailDeliveryHeld.safeParse(warning).data ?? [])

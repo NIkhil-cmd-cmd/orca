@@ -122,21 +122,27 @@ export async function sendPeerMail(args: {
     })
   }
   try {
-    const held = await deliverPeerMail(runtime, server, conversation, {
-      id,
-      to,
-      senderLabel: peerMailSenderLabel(runtime, caller.address),
-      subject: params.subject,
-      body: params.body,
-      type,
-      priority: params.priority,
-      threadId: params.threadId,
-      chat: params.chat,
-      item: params.item,
-      attachments,
-      sender: peerMailSender(runtime, caller.address),
-      ...(askers ? { askers } : {})
-    })
+    const held = await deliverPeerMail(
+      runtime,
+      server,
+      conversation,
+      {
+        id,
+        to,
+        senderLabel: peerMailSenderLabel(runtime, caller.address),
+        subject: params.subject,
+        body: params.body,
+        type,
+        priority: params.priority,
+        threadId: params.threadId,
+        chat: params.chat,
+        item: params.item,
+        attachments,
+        sender: peerMailSender(runtime, caller.address),
+        ...(askers ? { askers } : {})
+      },
+      args.revalidateCaller
+    )
     warnings.push(...held)
   } catch (error) {
     if (type === 'question') {
