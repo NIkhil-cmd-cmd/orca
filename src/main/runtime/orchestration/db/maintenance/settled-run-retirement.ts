@@ -65,6 +65,7 @@ const RUN_CHILD_DELETES: readonly ChildDeleteSpec[] = [
   byDispatch('attempt_observation_facts'),
   byDispatch('worker_terminal_resources', 'owner_dispatch_id', 32),
   byDispatch('worker_presence'),
+  byDispatch('worker_rebound_handles'),
   byDispatch('message_dispatch_provenance'),
   byMessage('message_dispatch_provenance'),
   byMessage('structured_mail_sends'),

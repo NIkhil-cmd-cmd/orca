@@ -11,7 +11,7 @@ import { parseOrchestrationTaskDepsFlag } from '../../../../orchestration/coordi
 import { assertWorkerCanReport } from '../../../../orchestration/workers/reports/worker-report-admission'
 import { resolveWorkerReporterIdentity } from '../../../../orchestration/workers/reports/reminted-worker-reporter'
 import { assertLifecycleCallerIsNotAnotherParty } from '../messaging/lifecycle-caller-fence'
-import type { OrchestrationAccessRuleInput } from './orchestration-method-access'
+import { reboundCallerOf, type OrchestrationAccessRuleInput } from './orchestration-method-access'
 
 /** The Run a Run-scoped method acts in, under the one Run-binding rule tasks and gates share. */
 export type RunAccess = { run: RunRow }
@@ -93,7 +93,8 @@ export function taskUpdateAccess(
     authority: input.ctx.orchestrationCompatibilityCallerAuthority,
     hasSessionCaller: Boolean(input.ctx.orchestrationCaller),
     evidence: input.ctx.orchestrationCompatibilityEvidence,
-    candidateDispatchId: undefined
+    candidateDispatchId: undefined,
+    rebound: reboundCallerOf(input.ctx)
   })
   const paneKey = reporter.paneKey ?? input.params.senderPaneKey ?? undefined
   const remote = paneKey ? db.findActiveRemoteAttachmentForPane(paneKey) : undefined

@@ -8,7 +8,11 @@ import {
   refusePeerAddressClaim,
   refuseServerCallFromPeerRun
 } from './peer-run-access'
-import { restartResumedCallerHandle } from './restart-resumed-caller'
+import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+import {
+  resolveReboundWorkerCaller,
+  type ReboundWorkerCaller
+} from '../../../../orchestration/workers/reports/rebound-worker-caller'
 
 type ParsedParams<TSchema extends ZodType | null> = TSchema extends ZodType
   ? TSchema['_output']
@@ -74,31 +78,36 @@ export type OrchestrationMethodAccessDeclaration = {
 }
 
 /** The one access check: every caller on this Orca is held to the method's own rule, and a paired
- *  Orca also to the Run it coordinates here. Returns the params the method runs with and its grant. */
+ *  Orca also to the Run it coordinates here. Returns the params, context and grant the method runs with. */
 export function checkOrchestrationAccess<P, G>(
   access: OrchestrationMethodAccess<P, G>,
   params: P,
   ctx: RpcContext
-): { params: P; grant: G } {
+): { params: P; ctx: RpcContext; grant: G } {
   const caller = ctx.orchestrationCaller
   if (caller?.kind !== 'peer') {
     refusePeerAddressClaim(access.caller && fieldValue(access.caller, params))
     refusePeerAddressClaim(access.callerPane && fieldValue(access.callerPane, params))
   }
-  const scoped =
+  const resolved =
     caller?.kind === 'peer'
-      ? checkPeerAccess(access, params, ctx.runtime.getOrchestrationDb(), caller)
-      : withRestartResumedCaller(access.caller, params, ctx)
+      ? { params: checkPeerAccess(access, params, ctx.runtime.getOrchestrationDb(), caller), ctx }
+      : withReboundWorkerCaller(access, params, ctx)
+  const scoped = resolved.params
   if (access.server && fieldValue(access.server, scoped) !== undefined) {
-    refuseServerCallFromPeerRun(ctx, declaredCaller(access.caller, scoped))
+    refuseServerCallFromPeerRun(resolved.ctx, declaredCaller(access.caller, scoped))
   }
   if (!access.rule) {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: G defaults to undefined exactly when a method declares no rule.
-    return { params: scoped, grant: undefined as G }
+    return { ...resolved, grant: undefined as G }
   }
   return {
-    params: scoped,
-    grant: access.rule({ params: scoped, ctx, caller: declaredCaller(access.caller, scoped) })
+    ...resolved,
+    grant: access.rule({
+      params: scoped,
+      ctx: resolved.ctx,
+      caller: declaredCaller(access.caller, scoped)
+    })
   }
 }
 
@@ -112,18 +121,52 @@ export function checkDeclaredOrchestrationAccess(
   checkOrchestrationAccess(access as OrchestrationMethodAccess<unknown, unknown>, params, ctx)
 }
 
-/** A worker resumed after a restart reports as the terminal it runs in now, whatever its brief named. */
-function withRestartResumedCaller<P>(
-  field: Extract<FieldOf<P>, OrchestrationCallerField> | undefined,
+// The rebound caller each checked call proved; only the access check below sets one.
+const reboundCallers = new WeakMap<RpcContext, ReboundWorkerCaller>()
+
+/** The restart-rebound worker binding this checked call is pinned to, if its caller was one. */
+export function reboundCallerOf(ctx: RpcContext): ReboundWorkerCaller | undefined {
+  return reboundCallers.get(ctx)
+}
+
+/** A worker a restart resume rebound acts as the terminal it runs in now, under the handle its brief
+ *  named, pinned to that binding for the whole call. */
+function withReboundWorkerCaller<P>(
+  access: Pick<OrchestrationMethodAccess<P, unknown>, 'caller' | 'callerPane'>,
   params: P,
   ctx: RpcContext
-): P {
+): { params: P; ctx: RpcContext } {
+  const field = access.caller
   const from = declaredCaller(field, params)
-  const resumed =
-    field && from
-      ? restartResumedCallerHandle(ctx.runtime, from, ctx.orchestrationCompatibilityEvidence)
-      : null
-  return resumed && field ? { ...params, [field]: resumed } : params
+  // A session caller is already bound to itself; a hook-attested one names a live terminal. A call
+  // naming no pane, in its env or params, has no pane any handler could look up for a stale handle.
+  if (
+    !field ||
+    !from ||
+    ctx.orchestrationCaller ||
+    (!ctx.orchestrationCompatibilityEvidence?.paneKey &&
+      !(access.callerPane && fieldValue(access.callerPane, params)))
+  ) {
+    return { params, ctx }
+  }
+  const rebound = resolveReboundWorkerCaller(
+    ctx.runtime,
+    from,
+    ctx.orchestrationCompatibilityEvidence
+  )
+  if (rebound === 'refused') {
+    throw new OrchestrationError(
+      'dispatch_inactive',
+      `Terminal ${from} no longer names a terminal, and the restart resume that moved its Dispatch could not be proven for this caller. Nothing was done; call again with $ORCA_TERMINAL_HANDLE.`,
+      { effectsApplied: false }
+    )
+  }
+  if (!rebound) {
+    return { params, ctx }
+  }
+  const pinned = { ...ctx }
+  reboundCallers.set(pinned, rebound)
+  return { params: { ...params, [field]: rebound.handle }, ctx: pinned }
 }
 
 function declaredCaller<P>(
@@ -214,7 +257,7 @@ export function defineOrchestrationMethod<
         return replayed.receipt as TResult
       }
       const checked = checkOrchestrationAccess(access, params, ctx)
-      return handler(checked.params, ctx, checked.grant)
+      return handler(checked.params, checked.ctx, checked.grant)
     })
   }
 }
@@ -253,7 +296,7 @@ export function defineOrchestrationStreamingMethod<
       declaration,
       (params: ParsedParams<TSchema>, ctx: RpcContext, emit: (result: unknown) => void) => {
         const checked = checkOrchestrationAccess(access, params, ctx)
-        return handler(checked.params, ctx, emit, checked.grant)
+        return handler(checked.params, checked.ctx, emit, checked.grant)
       }
     )
   }

@@ -1,4 +1,4 @@
-import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+import { defineOrchestrationMethod, reboundCallerOf } from '../access/orchestration-method-access'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
 import {
@@ -69,7 +69,8 @@ export const ORCHESTRATION_SEND_METHODS = [
         from,
         authority: orchestrationCompatibilityCallerAuthority,
         hasSessionCaller: Boolean(orchestrationCaller),
-        evidence: orchestrationCompatibilityEvidence
+        evidence: orchestrationCompatibilityEvidence,
+        rebound: reboundCallerOf(context)
       })
       const sender = orchestrationCallerIdentity(runtime, {
         handle: from,

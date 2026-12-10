@@ -3,6 +3,7 @@ import type { OrcaRuntimeService } from '../../../orca-runtime'
 import type { OrchestrationCompatibilityCallerAuthority } from '../../terminal-authority/orchestration-compatibility-authority'
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import { isEquivalentPaneKey } from '../../db/pane-key-match'
+import type { ReboundWorkerCaller } from './rebound-worker-caller'
 
 type RemintRuntime = Pick<
   OrcaRuntimeService,
@@ -234,7 +235,8 @@ function isRecordedStaleWorkerHandle(
 /**
  * The pane and process a terminal reporter speaks for. Attested hook identity wins; otherwise the
  * declared handle's own terminal; otherwise, for a restart-reissued handle, its exact-incarnation remint.
- * The remint is re-resolved at admission so a process replaced or a pane taken after entry is refused.
+ * The remint is re-resolved at admission so a process replaced or a pane taken after entry is refused;
+ * a caller the access check proved by a recorded rebind is re-proved the same way.
  */
 export function resolveWorkerReporterIdentity(
   runtime: RemintRuntime,
@@ -251,12 +253,16 @@ export function resolveWorkerReporterIdentity(
     hasSessionCaller: boolean
     evidence: OrchestrationCompatibilityEvidence | undefined
     candidateDispatchId?: string
+    /** The access check's proof for a stale handle a restart resume rebound; `from` is its new terminal. */
+    rebound?: ReboundWorkerCaller
   }
 ): {
   paneKey: string | null
   processIncarnation: () => string | null
   /** The Dispatch a restart-reissued handle was recovered to at entry; the request stays pinned to it. */
   recovered: RemintedWorkerReporter | null
+  /** The rebound binding this request stays pinned to. */
+  rebound: ReboundWorkerCaller | null
   /** A known stale worker handle that recovery could not prove: no weaker handle or pane lookup may
    *  stand in for it. */
   unrecoveredStaleWorker: () => boolean
@@ -286,12 +292,16 @@ export function resolveWorkerReporterIdentity(
       ? again.processIncarnation
       : null
   }
+  const rebound = args.rebound?.handle === from ? args.rebound : null
   return {
     paneKey: declaredPaneKey ?? reminted?.paneKey ?? null,
     processIncarnation: () =>
-      attested?.processIncarnation ??
-      (reminted ? remintedAgain(reminted) : runtime.getTerminalProcessIncarnation(from)),
+      rebound && !rebound.current()
+        ? null
+        : (attested?.processIncarnation ??
+          (reminted ? remintedAgain(reminted) : runtime.getTerminalProcessIncarnation(from))),
     recovered: reminted,
+    rebound,
     unrecoveredStaleWorker: () =>
       !reminted &&
       !args.hasSessionCaller &&

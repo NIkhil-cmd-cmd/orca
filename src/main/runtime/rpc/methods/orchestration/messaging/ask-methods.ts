@@ -1,6 +1,6 @@
 import { dropReaderlessRunQuestions } from '../../../../orchestration/db/questions/readerless-run-questions'
 import { deletedCoordinatorChat } from './deleted-coordinator-chat'
-import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+import { defineOrchestrationMethod, reboundCallerOf } from '../access/orchestration-method-access'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { clampOrchestrationAskTimeoutMs } from '../../../../../../shared/orchestration/mailbox/orchestration-ask-timeout'
 import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
@@ -34,16 +34,14 @@ export const ORCHESTRATION_ASK_METHODS = [
     permission: 'workspace',
     share: 'not-shared',
     params: AskParams,
-    handler: async (
-      params,
-      {
+    handler: async (params, context) => {
+      const {
         runtime,
         signal,
         recordMutationReceipt,
         orchestrationCaller,
         orchestrationCompatibilityEvidence
-      }
-    ) => {
+      } = context
       // Group addresses cannot select an unambiguous first answerer.
       if (params.to && isGroupAddress(params.to)) {
         throw new OrchestrationError(
@@ -64,13 +62,15 @@ export const ORCHESTRATION_ASK_METHODS = [
         authority: undefined,
         hasSessionCaller: Boolean(orchestrationCaller),
         evidence: orchestrationCompatibilityEvidence,
-        candidateDispatchId: params.resume ? db.getQuestion(params.resume)?.dispatch_id : undefined
+        candidateDispatchId: params.resume ? db.getQuestion(params.resume)?.dispatch_id : undefined,
+        rebound: reboundCallerOf(context)
       })
       const paneKey = reporter.paneKey ?? undefined
-      // A recovered asker's stale handle names no process, so each answer take re-proves the recovery.
-      const callerCurrent = reporter.recovered
-        ? () => reporter.processIncarnation() !== null
-        : undefined
+      // A recovered or rebound asker's stale handle names no process, so each answer take re-proves it.
+      const callerCurrent =
+        reporter.recovered || reporter.rebound
+          ? () => reporter.processIncarnation() !== null
+          : undefined
       if (!orchestrationCaller) {
         assertLifecycleCallerIsNotAnotherParty(runtime, {
           from,

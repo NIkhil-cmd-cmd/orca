@@ -1,4 +1,4 @@
-import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+import { defineOrchestrationMethod, reboundCallerOf } from '../access/orchestration-method-access'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { CheckParams } from '../../../../../../shared/rpc-contract/orchestration/orchestration-params'
 import { parseMessageTypes } from '../routing'
@@ -44,9 +44,8 @@ export const ORCHESTRATION_CHECK_METHODS = [
     permission: 'workspace',
     share: 'not-shared',
     params: CheckParams,
-    handler: async (
-      params,
-      {
+    handler: async (params, context) => {
+      const {
         orchestrationCompatibilityEvidence,
         orchestrationCaller,
         runtime,
@@ -54,8 +53,7 @@ export const ORCHESTRATION_CHECK_METHODS = [
         legacyCoordinatorRunId,
         revalidateLegacyCoordinator,
         recordMutationReceipt
-      }
-    ) => {
+      } = context
       const db = runtime.getOrchestrationDb()
       const handle = params.terminal ?? 'unknown'
       const typeFilter = parseMessageTypes(params.types)
@@ -66,7 +64,8 @@ export const ORCHESTRATION_CHECK_METHODS = [
         from: handle,
         authority: undefined,
         hasSessionCaller: Boolean(orchestrationCaller),
-        evidence: orchestrationCompatibilityEvidence
+        evidence: orchestrationCompatibilityEvidence,
+        rebound: reboundCallerOf(context)
       })
       const caller = orchestrationCallerIdentity(runtime, {
         handle,
@@ -102,12 +101,14 @@ export const ORCHESTRATION_CHECK_METHODS = [
         )
       }
       const { recovered } = reporter
-      // A recovered caller stays the exact Dispatch and process it was recovered as, at entry and after waits.
-      const recoveredLocalProcessCurrent = recovered
+      // A recovered or rebound caller stays the exact Dispatch and process it was proven as, at entry
+      // and after waits.
+      const pinned = recovered ?? reporter.rebound
+      const recoveredLocalProcessCurrent = pinned
         ? () =>
             db.isDispatchProcessCurrent({
-              dispatchId: recovered.dispatchId,
-              paneKey: recovered.paneKey,
+              dispatchId: pinned.dispatchId,
+              paneKey: pinned.paneKey,
               processIncarnation: reporter.processIncarnation()
             })
         : undefined
@@ -118,7 +119,7 @@ export const ORCHESTRATION_CHECK_METHODS = [
         if (
           runtime.getTerminalPaneKey(handle) !== livePane ||
           runtime.getTerminalProcessIncarnation(handle) !== process ||
-          (recovered && reporter.processIncarnation() === null)
+          (pinned && reporter.processIncarnation() === null)
         ) {
           throw new OrchestrationError(
             'consumer_fenced',
@@ -186,8 +187,8 @@ export const ORCHESTRATION_CHECK_METHODS = [
         }
         if (
           activeDispatch &&
-          recovered &&
-          (activeDispatch.id !== recovered.dispatchId || !recoveredLocalProcessCurrent?.())
+          pinned &&
+          (activeDispatch.id !== pinned.dispatchId || !recoveredLocalProcessCurrent?.())
         ) {
           throw dispatchFenced()
         }

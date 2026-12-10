@@ -1,0 +1,246 @@
+// A reboot or terminal daemon loss rebinds a terminal worker's Dispatch to the terminal its conversation
+// resumed in, while its brief still names the old handle. Only a recorded rebind lets that handle act,
+// pinned to the exact binding it recorded for the whole call.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { RpcContext } from '../../../core'
+import type { OrchestrationDb } from '../../../../orchestration/db/orchestration-db'
+import type { OrcaRuntimeService } from '../../../../orca-runtime'
+import { rebindRestartedWorkerTerminal } from '../../../../orchestration/db/worker-dispatch/worker-restart-resume'
+import { MessageWake } from '../../../../orchestration/mailbox/runtime-message-waiters'
+import { RpcDispatcher } from '../../../dispatcher'
+import { ORCHESTRATION_METHODS } from '../orchestration'
+import { ORCHESTRATION_CONTRACT_VERSION } from '../../../../../../shared/orchestration/orchestration-runtime-capabilities'
+import { createOrchestrationRpcHarness } from '../rpc-test-harness'
+
+const BRIEF_HANDLE = 'term_brief-before-reboot'
+const NEW_HANDLE = 'term_resumed-after-reboot'
+const NEW_PANE = 'tab_resumed:33333333-3333-4333-8333-333333333333'
+const NEW_PROCESS = 'pty-resumed:inc-1'
+
+describe('a terminal worker rebound after a restart, calling under its brief handle', () => {
+  const harness = createOrchestrationRpcHarness()
+  let db: OrchestrationDb
+  let runtime: OrcaRuntimeService
+  let ctx: RpcContext
+  let dir: string | undefined
+  // What the runtime records for the resumed terminal; a test swaps it to model a replacement process.
+  let liveProcess = NEW_PROCESS
+
+  afterEach(() => {
+    harness.cleanup()
+    liveProcess = NEW_PROCESS
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true })
+      dir = undefined
+    }
+  })
+
+  /** A ready worker whose agent never emits hooks, rebound once to its resumed terminal. */
+  function setup(path = ':memory:'): { taskId: string; dispatchId: string } {
+    ;({ db, runtime, ctx } = harness.setup(true, null, path))
+    const task = db.createTask({ spec: 'worker spanning a reboot' })
+    const { dispatch } = db.createStartingWorkerDispatch({
+      creator: { kind: 'system' },
+      maxDepth: Number.MAX_SAFE_INTEGER,
+      taskId: task.id,
+      startOptions: { topology: 'current', agent: 'claude' }
+    })
+    db.prepareStartingWorkerAuthority({
+      dispatchId: dispatch.id,
+      handle: BRIEF_HANDLE,
+      paneKey: 'tab_lost:44444444-4444-4444-8444-444444444444',
+      processIncarnation: 'pty-lost:inc-1',
+      worktreeId: 'repo::/tmp/repo',
+      setupState: 'not_applicable',
+      effects: [],
+      terminalOwnership: 'created'
+    })
+    db.markWorkerDispatchReady(dispatch.id)
+    db.db
+      .prepare(
+        'UPDATE worker_terminal_resources SET resume_session = ? WHERE owner_dispatch_id = ?'
+      )
+      .run(
+        JSON.stringify({
+          agent: 'claude',
+          providerSession: { key: 'session_id', id: 'worker-conversation' },
+          connectionId: null
+        }),
+        dispatch.id
+      )
+    rebind(dispatch.id, NEW_PROCESS)
+    vi.mocked(runtime.getTerminalPaneKey).mockImplementation((handle) =>
+      handle === 'term_coord' ? harness.coordinatorPaneKey : handle === NEW_HANDLE ? NEW_PANE : null
+    )
+    vi.mocked(runtime.getTerminalProcessIncarnation).mockImplementation((handle) =>
+      handle === 'term_coord'
+        ? 'runtime_test:term_coord:1'
+        : handle === NEW_HANDLE
+          ? liveProcess
+          : null
+    )
+    vi.spyOn(runtime, 'getAgentStatusRowsForPane').mockReturnValue([])
+    vi.spyOn(runtime, 'notifyMessageArrived').mockImplementation(() => {})
+    vi.spyOn(runtime, 'waitForMessage').mockResolvedValue('timed_out')
+    return { taskId: task.id, dispatchId: dispatch.id }
+  }
+
+  function rebind(dispatchId: string, processIncarnation: string, handle = NEW_HANDLE): void {
+    expect(
+      rebindRestartedWorkerTerminal(db, {
+        dispatchId,
+        handle,
+        paneKey: NEW_PANE,
+        processIncarnation
+      })
+    ).toBe(true)
+  }
+
+  const evidence = { terminalHandle: NEW_HANDLE, paneKey: NEW_PANE, launchToken: 'launch-token' }
+  const workerEnv = (): RpcContext => ({ ...ctx, orchestrationCompatibilityEvidence: evidence })
+
+  const workerDone = (taskId: string, dispatchId: string) =>
+    harness.call(
+      'orchestration.send',
+      {
+        from: BRIEF_HANDLE,
+        subject: 'Done',
+        type: 'worker_done',
+        payload: JSON.stringify({ taskId, dispatchId, outcome: 'succeeded' })
+      },
+      workerEnv()
+    )
+
+  it('settles worker_done from a worker that never reported a conversation', async () => {
+    const { taskId, dispatchId } = setup()
+
+    await expect(workerDone(taskId, dispatchId)).resolves.toMatchObject({
+      message: { type: 'worker_done' }
+    })
+    expect(db.getDispatchContextById(dispatchId)?.status).toBe('completed')
+    expect(db.getTask(taskId)?.status).toBe('completed')
+  })
+
+  it('refuses a replacement process in the rebound pane before anything is written', async () => {
+    const { taskId, dispatchId } = setup()
+    liveProcess = 'pty-resumed:inc-replacement'
+
+    await expect(workerDone(taskId, dispatchId)).rejects.toMatchObject({
+      code: 'dispatch_inactive'
+    })
+    expect(db.getDispatchContextById(dispatchId)?.status).not.toBe('completed')
+  })
+
+  it('reads its Dispatch mail, and a refused proof reads nothing even with a pane key', async () => {
+    const { dispatchId } = setup()
+    const runId = db.getDispatchContextById(dispatchId)?.run_id
+    db.insertMessage({
+      from: 'term_coord',
+      to: `dispatch:${dispatchId}`,
+      subject: 'next',
+      body: 'Next instructions',
+      runId
+    })
+    const check = () =>
+      harness.call(
+        'orchestration.check',
+        { terminal: BRIEF_HANDLE, terminalPaneKey: NEW_PANE, peek: true },
+        workerEnv()
+      )
+
+    await expect(check()).resolves.toMatchObject({
+      messages: [expect.objectContaining({ body: 'Next instructions' })]
+    })
+    liveProcess = 'pty-resumed:inc-replacement'
+    await expect(check()).rejects.toMatchObject({ code: 'dispatch_inactive' })
+    expect(db.getUnreadMessages(`dispatch:${dispatchId}`).map((m) => m.body)).toEqual([
+      'Next instructions'
+    ])
+  })
+
+  describe('a waiting ask', () => {
+    const askedQuestionId = (dispatchId: string): string => {
+      const row: unknown = db.db
+        .prepare('SELECT message_id FROM question_threads WHERE dispatch_id = ?')
+        .get(dispatchId)
+      return row && typeof row === 'object' && 'message_id' in row ? String(row.message_id) : ''
+    }
+    const answerRead = (questionId: string) => {
+      const answer = db.getQuestion(questionId)?.answer_message_id
+      return answer ? db.getMessageById(answer)?.read : undefined
+    }
+    const ask = () =>
+      harness.call(
+        'orchestration.ask',
+        { from: BRIEF_HANDLE, question: 'Proceed?', timeoutMs: 60_000 },
+        workerEnv()
+      )
+
+    it('leaves the answer unread when a later rebind moved the worker mid-wait', async () => {
+      const { dispatchId } = setup()
+      let questionId = ''
+      vi.spyOn(runtime, 'waitForMessage').mockImplementation(async () => {
+        questionId = askedQuestionId(dispatchId)
+        // The same terminal now runs a newly bound process the Dispatch records as current.
+        liveProcess = 'pty-resumed:inc-2'
+        rebind(dispatchId, liveProcess)
+        await harness.call(
+          'orchestration.reply',
+          { id: questionId, body: 'Late answer', from: 'term_coord' },
+          ctx
+        )
+        return new MessageWake()
+      })
+
+      await expect(ask()).rejects.toMatchObject({ code: 'consumer_fenced' })
+      expect(answerRead(questionId)).toBe(0)
+    })
+
+    it('takes the answer while its binding holds (control)', async () => {
+      const { dispatchId } = setup()
+      vi.spyOn(runtime, 'waitForMessage').mockImplementation(async () => {
+        await harness.call(
+          'orchestration.reply',
+          { id: askedQuestionId(dispatchId), body: 'Go ahead', from: 'term_coord' },
+          ctx
+        )
+        return new MessageWake()
+      })
+
+      await expect(ask()).resolves.toMatchObject({ answer: 'Go ahead' })
+    })
+  })
+
+  it('replays an accepted report under its declared handle after a later rebind', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'orca-rebound-replay-'))
+    const { taskId, dispatchId } = setup(join(dir, 'orchestration.db'))
+    const dispatcher = new RpcDispatcher({ runtime, methods: ORCHESTRATION_METHODS })
+    const request = {
+      id: 'escalate_once',
+      authToken: 'local',
+      orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
+      orchestrationRequestId: 'rebound_escalation',
+      orchestrationCompatibilityEvidence: evidence,
+      method: 'orchestration.send',
+      params: {
+        from: BRIEF_HANDLE,
+        subject: 'Blocked',
+        type: 'escalation',
+        payload: JSON.stringify({ taskId, dispatchId })
+      }
+    }
+
+    const accepted = await dispatcher.dispatch(request)
+    rebind(dispatchId, 'pty-third:inc-1', 'term_third')
+    const replayed = await dispatcher.dispatch(request)
+
+    const reports = db.db.prepare(`SELECT id FROM messages WHERE type = 'escalation'`).all()
+    expect(reports).toHaveLength(1)
+    const message = { id: reports[0]?.id, type: 'escalation' }
+    expect(accepted).toMatchObject({ ok: true, result: { message, mutation: { replayed: false } } })
+    expect(replayed).toMatchObject({ ok: true, result: { message, mutation: { replayed: true } } })
+  })
+})
