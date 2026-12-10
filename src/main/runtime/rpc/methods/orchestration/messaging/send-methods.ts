@@ -37,6 +37,7 @@ import { finishedWorkerSend, refuseFinishedRemoteWorker } from './finished-worke
 import { admitPointToPointDelivery, finishPointToPointReceipt } from './send-delivery-admission'
 import { relayedDeliveryUnknownWarning } from './send-delivery-hold'
 import { recordWorkerStatusNoteIfOwnCoordinator } from './worker-status-note'
+import { refuseMovedReboundCaller } from '../../../../orchestration/workers/reports/rebound-worker-caller'
 import { sentSessionRequestRouting } from './sent-session-request-journal'
 
 export const ORCHESTRATION_SEND_METHODS = [
@@ -188,6 +189,8 @@ export const ORCHESTRATION_SEND_METHODS = [
       ): T & { warnings?: SendRecipientWarning[] } =>
         sendWarnings.length > 0 ? { ...receipt, warnings: sendWarnings } : receipt
 
+      // Proven again after the waits above, before this send writes anything.
+      refuseMovedReboundCaller(reporter)
       if (!isGroupAddress(to)) {
         const passiveNote = recordWorkerStatusNoteIfOwnCoordinator(
           { db, dispatchId: routing.dispatchId, finished: Boolean(finished), from, senderPaneKey },

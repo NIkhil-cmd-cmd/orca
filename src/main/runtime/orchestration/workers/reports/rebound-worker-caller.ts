@@ -2,6 +2,7 @@ import type { OrchestrationCompatibilityEvidence } from '../../../../../shared/o
 import { isTerminalHandle } from '../../../../../shared/terminal/terminal-handle-prefix'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import type { OrchestrationDb } from '../../db/orchestration-db'
+import { OrchestrationError } from '../../orchestration-error'
 import { isEquivalentPaneKey } from '../../db/pane-key-match'
 import { readWorkerResumeSession } from '../../db/dispatch-context/worker-follow-up-lineage'
 import { isWorkerRestartResumeOpen } from '../../db/worker-dispatch/worker-restart-resume'
@@ -108,4 +109,18 @@ function holdsReboundBinding(
     session !== null &&
     paneConversation(runtime, paneKey, session.providerSession.id) !== 'other'
   )
+}
+
+/** Refuses a rebound caller whose pinned binding moved since the access check, before any effect. */
+export function refuseMovedReboundCaller(reporter: {
+  rebound: ReboundWorkerCaller | null
+  processIncarnation: () => string | null
+}): void {
+  if (reporter.rebound && reporter.processIncarnation() === null) {
+    throw new OrchestrationError(
+      'consumer_fenced',
+      'This worker was rebound to another terminal process while the call ran. Nothing was done.',
+      { effectsApplied: false }
+    )
+  }
 }

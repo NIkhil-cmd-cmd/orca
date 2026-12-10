@@ -51,6 +51,9 @@ it("fills in a follow-up the queue recorded first from the send's answer", async
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the forward reads only these members.
   const runtime = {
     getOrchestrationDb: () => db,
+    getExistingOrchestrationDb: () => db,
+    getTerminalPaneKey: () => null,
+    getTerminalProcessIncarnation: () => null,
     resolveOrchestrationWorkerServer: async () => SERVER,
     getRuntimeId: () => 'runtime_home',
     readMachineName: () => 'home',

@@ -43,6 +43,9 @@ it('names the paired server when it refuses a follow-up for an agent it lacks', 
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the forward reads only these members.
   const runtime = {
     getOrchestrationDb: () => db,
+    getExistingOrchestrationDb: () => db,
+    getTerminalPaneKey: () => null,
+    getTerminalProcessIncarnation: () => null,
     resolveOrchestrationWorkerServer: async () => SERVER,
     getRuntimeId: () => 'runtime_home',
     readMachineName: () => 'home',

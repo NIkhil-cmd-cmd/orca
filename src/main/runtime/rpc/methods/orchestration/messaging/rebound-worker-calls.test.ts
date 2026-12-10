@@ -134,6 +134,50 @@ describe('a terminal worker rebound after a restart, calling under its brief han
     expect(db.getDispatchContextById(dispatchId)?.status).not.toBe('completed')
   })
 
+  it('refuses a recorded stale handle that names no pane, before anything is written', async () => {
+    const { dispatchId } = setup()
+    const runId = db.getDispatchContextById(dispatchId)?.run_id
+
+    await expect(
+      harness.call(
+        'orchestration.send',
+        { from: BRIEF_HANDLE, to: `run:${runId}`, type: 'status', subject: 'progress' },
+        ctx
+      )
+    ).rejects.toMatchObject({ code: 'dispatch_inactive' })
+    expect(db.db.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: 0 })
+  })
+
+  describe('a status note to its own Run', () => {
+    const status = (runId: string | undefined) =>
+      harness.call(
+        'orchestration.send',
+        { from: BRIEF_HANDLE, to: `run:${runId}`, type: 'status', subject: 'halfway' },
+        workerEnv()
+      )
+
+    it('records the note while its binding holds', async () => {
+      const { dispatchId } = setup()
+      const runId = db.getDispatchContextById(dispatchId)?.run_id
+
+      await expect(status(runId)).resolves.toMatchObject({ recorded: { dispatchId } })
+      expect(db.getDispatchContextById(dispatchId)?.progress_note).toContain('halfway')
+    })
+
+    it('writes nothing once its terminal runs another process after the access check', async () => {
+      const { dispatchId } = setup()
+      const runId = db.getDispatchContextById(dispatchId)?.run_id
+      // The access check's proof sees the rebound process; every later read sees its replacement.
+      let proofs = 0
+      vi.mocked(runtime.getTerminalProcessIncarnation).mockImplementation((handle) =>
+        handle === NEW_HANDLE ? (proofs++ === 0 ? NEW_PROCESS : 'pty-resumed:inc-2') : null
+      )
+
+      await expect(status(runId)).rejects.toMatchObject({ code: 'consumer_fenced' })
+      expect(db.getDispatchContextById(dispatchId)?.progress_note).toBeNull()
+    })
+  })
+
   it('reads its Dispatch mail, and a refused proof reads nothing even with a pane key', async () => {
     const { dispatchId } = setup()
     const runId = db.getDispatchContextById(dispatchId)?.run_id

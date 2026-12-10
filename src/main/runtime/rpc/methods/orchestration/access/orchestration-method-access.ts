@@ -92,7 +92,7 @@ export function checkOrchestrationAccess<P, G>(
   const resolved =
     caller?.kind === 'peer'
       ? { params: checkPeerAccess(access, params, ctx.runtime.getOrchestrationDb(), caller), ctx }
-      : withReboundWorkerCaller(access, params, ctx)
+      : withReboundWorkerCaller(access.caller, params, ctx)
   const scoped = resolved.params
   if (access.server && fieldValue(access.server, scoped) !== undefined) {
     refuseServerCallFromPeerRun(resolved.ctx, declaredCaller(access.caller, scoped))
@@ -132,21 +132,13 @@ export function reboundCallerOf(ctx: RpcContext): ReboundWorkerCaller | undefine
 /** A worker a restart resume rebound acts as the terminal it runs in now, under the handle its brief
  *  named, pinned to that binding for the whole call. */
 function withReboundWorkerCaller<P>(
-  access: Pick<OrchestrationMethodAccess<P, unknown>, 'caller' | 'callerPane'>,
+  field: Extract<FieldOf<P>, OrchestrationCallerField> | undefined,
   params: P,
   ctx: RpcContext
 ): { params: P; ctx: RpcContext } {
-  const field = access.caller
   const from = declaredCaller(field, params)
-  // A session caller is already bound to itself; a hook-attested one names a live terminal. A call
-  // naming no pane, in its env or params, has no pane any handler could look up for a stale handle.
-  if (
-    !field ||
-    !from ||
-    ctx.orchestrationCaller ||
-    (!ctx.orchestrationCompatibilityEvidence?.paneKey &&
-      !(access.callerPane && fieldValue(access.callerPane, params)))
-  ) {
+  // A session caller is already bound to itself; a hook-attested one names a live terminal.
+  if (!field || !from || ctx.orchestrationCaller) {
     return { params, ctx }
   }
   const rebound = resolveReboundWorkerCaller(

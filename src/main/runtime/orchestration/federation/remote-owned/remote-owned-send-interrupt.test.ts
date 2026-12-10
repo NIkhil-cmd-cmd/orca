@@ -54,6 +54,9 @@ describe('remote-owned orchestration.send --interrupt', () => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test runtime stubs only the members routeRemoteOwnedCall reads.
     runtime = {
       getOrchestrationDb: () => db,
+      getExistingOrchestrationDb: () => db,
+      getTerminalPaneKey: () => null,
+      getTerminalProcessIncarnation: () => null,
       resolveOrchestrationWorkerServer: resolveServer,
       callOrchestrationWorkerServer: callServer,
       readMachineName: () => 'Mac',
