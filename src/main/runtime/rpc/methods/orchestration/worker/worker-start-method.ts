@@ -157,13 +157,10 @@ export async function startWorker(
 /** What every start checks and binds before it is placed, here or on a paired server. */
 export async function prepareWorkerStart(
   params: WorkerStartInput,
-  {
-    runtime,
-    orchestrationCompatibilityEvidence,
-    orchestrationCaller
-  }: Omit<WorkerStartContext, 'orchestrationMutation'>,
+  ctx: Omit<WorkerStartContext, 'orchestrationMutation'>,
   followUp?: WorkerFollowUp
 ) {
+  const { runtime, orchestrationCompatibilityEvidence, orchestrationCaller } = ctx
   if (!isWorkerStartTimeoutWithinTimerLimit(params.timeoutMs)) {
     throw new OrchestrationError(
       'invalid_argument',
@@ -273,6 +270,7 @@ export async function prepareWorkerStart(
   }
   if (followUp) {
     const placement = await followUp.place(() => {
+      revalidateReboundCaller(ctx)
       if (
         helperCreator &&
         db.resolveCreatorDispatchId(

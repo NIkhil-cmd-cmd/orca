@@ -28,6 +28,25 @@ vi.mock('../worker/start/local-worker-start', async (original) => ({
   }
 }))
 
+// A follow-up's placement stands in for its terminal inspection, then takes the last admission
+// check before it would close the settled worker's leftover shell.
+const followUpShell = vi.hoisted(() => ({ released: false }))
+vi.mock('../worker/follow-up/worker-follow-up-choice', async (original) => ({
+  ...(await original<object>()),
+  chooseWorkerFollowUpPlacement: async (
+    _runtime: unknown,
+    _db: unknown,
+    _latest: unknown,
+    _found: unknown,
+    release: { admit: () => void }
+  ) => {
+    await placement.wait()
+    release.admit()
+    followUpShell.released = true
+    return { delivery: 'started_fresh', worktreeId: 'repo::/tmp/repo', agent: 'claude' }
+  }
+}))
+
 const BRIEF_HANDLE = 'term_brief-before-reboot'
 const NEW_HANDLE = 'term_resumed-after-reboot'
 const NEW_PANE = 'tab_resumed:33333333-3333-4333-8333-333333333333'
@@ -45,6 +64,7 @@ describe('a terminal worker rebound after a restart, calling under its brief han
   afterEach(() => {
     harness.cleanup()
     placement.wait = async () => {}
+    followUpShell.released = false
     liveProcess = NEW_PROCESS
     if (dir) {
       rmSync(dir, { recursive: true, force: true })
@@ -298,6 +318,97 @@ describe('a terminal worker rebound after a restart, calling under its brief han
       message: expect.stringContaining('rebound to another terminal process')
     })
     expect(tasks()).toEqual(before)
+  })
+
+  it("closes no settled helper's shell once its terminal runs another process during the follow-up", async () => {
+    const { dispatchId } = setup()
+    const runId = db.getDispatchContextById(dispatchId)?.run_id
+    const { dispatch: helper } = db.createStartingWorkerDispatch({
+      creator: {
+        kind: 'terminal',
+        handle: NEW_HANDLE,
+        paneKey: NEW_PANE,
+        processIncarnation: NEW_PROCESS
+      },
+      maxDepth: Number.MAX_SAFE_INTEGER,
+      taskSpec: 'Earlier helper work',
+      taskRunId: runId,
+      startOptions: { topology: 'current', agent: 'claude' }
+    })
+    db.prepareStartingWorkerAuthority({
+      dispatchId: helper.id,
+      handle: 'term_helper',
+      paneKey: 'tab_helper:77777777-7777-4777-8777-777777777777',
+      processIncarnation: 'pty-helper:inc-1',
+      worktreeId: 'repo::/tmp/repo',
+      setupState: 'not_applicable',
+      effects: [],
+      terminalOwnership: 'created'
+    })
+    db.markWorkerDispatchReady(helper.id)
+    db.completeDispatch(helper.id)
+    const dispatches = () => db.db.prepare('SELECT COUNT(*) AS n FROM dispatch_contexts').get()
+    const before = dispatches()
+    placement.wait = async () => {
+      liveProcess = 'pty-resumed:inc-replacement'
+    }
+
+    await expect(
+      harness.call(
+        'orchestration.send',
+        { from: BRIEF_HANDLE, to: `dispatch:${helper.id}`, subject: 'One more thing' },
+        workerEnv()
+      )
+    ).rejects.toMatchObject({
+      code: 'consumer_fenced',
+      message: expect.stringContaining('rebound to another terminal process')
+    })
+    expect(followUpShell.released).toBe(false)
+    expect(db.getWorkerTerminalResourceByOwner(helper.id)?.ownership_state).toBe('owned')
+    expect(dispatches()).toEqual(before)
+  })
+
+  it('dispatches nothing once its terminal runs another process while the assignee is probed', async () => {
+    const { dispatchId } = setup()
+    const PEER_PANE = 'tab_peer:55555555-5555-4555-8555-555555555555'
+    // The rebound worker coordinates a Run of its own, which a Task waits in.
+    const run = db.createRun({
+      objective: 'nested',
+      coordinatorHandle: NEW_HANDLE,
+      coordinatorPaneKey: NEW_PANE
+    })
+    const task = db.createTask({ spec: 'peer work', runId: run.id })
+    vi.spyOn(runtime, 'getOrchestrationDispatchAuthority').mockImplementation((handle) =>
+      handle === 'term_peer'
+        ? {
+            runtimeId: runtime.getRuntimeId(),
+            terminalHandle: handle,
+            ptyId: 'pty-peer',
+            worktreeId: 'repo::/tmp/repo',
+            processIncarnation: 'pty-peer:inc-1',
+            paneKey: PEER_PANE,
+            launchTokenHash: null,
+            hostScope: { kind: 'local', hostId: 'local' }
+          }
+        : null
+    )
+    vi.spyOn(runtime, 'isTerminalRunningAgent').mockImplementation(async () => {
+      liveProcess = 'pty-resumed:inc-replacement'
+      return true
+    })
+
+    await expect(
+      harness.call(
+        'orchestration.dispatch',
+        { from: BRIEF_HANDLE, task: task.id, to: 'term_peer', run: run.id, inject: true },
+        workerEnv()
+      )
+    ).rejects.toMatchObject({
+      code: 'consumer_fenced',
+      message: expect.stringContaining('rebound to another terminal process')
+    })
+    expect(db.getDispatchContext(task.id)).toBeUndefined()
+    expect(db.getDispatchContextById(dispatchId)?.status).toBe('dispatched')
   })
 
   it('sends no group mail once its terminal runs another process while statuses are read', async () => {
