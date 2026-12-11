@@ -7,7 +7,11 @@ import {
   deleteChatHistoryOfDeletedWorkspaces,
   type ChatHistorySweepOptions
 } from './deleted-workspace-chat-history'
-import { reportChatHistoryCleanupRun } from '../../../telemetry/deleted-chats-telemetry'
+import {
+  reportChatHistoryCleanupRun,
+  type ChatHistoryCleanupOutcome,
+  type ChatHistoryCleanupTelemetry
+} from '../../../telemetry/deleted-chats-telemetry'
 import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
 import { withSpan } from '../../../observability/tracer'
@@ -34,10 +38,6 @@ class ChatHistorySweepTimeout extends Error {
   }
 }
 
-function subscribeHostCopied(listener: (sessionId: string) => void): (() => void) | null {
-  return getStructuredAgentSessionHost()?.deps.store.onChatCopied(listener) ?? null
-}
-
 /** When a cleanup run also sweeps chat history of deleted workspaces, and the sweep itself. */
 export class ChatHistorySweepSchedule {
   private lastSweptAt = 0
@@ -57,7 +57,8 @@ export class ChatHistorySweepSchedule {
   constructor(
     private readonly store: RuntimeStore,
     private readonly signal: AbortSignal,
-    private readonly subscribeCopied: SubscribeCopied = subscribeHostCopied
+    private readonly subscribeCopied: SubscribeCopied = (listener) =>
+      getStructuredAgentSessionHost()?.deps.store.onChatCopied(listener) ?? null
   ) {
     signal.addEventListener('abort', () => this.leaveSkipped([]), { once: true })
   }
@@ -65,14 +66,10 @@ export class ChatHistorySweepSchedule {
   /** Which parts are on: turning on another part sweeps again, even while one already was. */
   enabledParts(): ReadonlySet<'orca-chats' | 'transcripts'> {
     const settings = this.store.getSettings()
-    const parts = new Set<'orca-chats' | 'transcripts'>()
-    if (settings.deleteOrcaChatsWithWorkspace === true) {
-      parts.add('orca-chats')
-    }
-    if (settings.deleteAgentTranscriptsWithWorkspace === true) {
-      parts.add('transcripts')
-    }
-    return parts
+    return new Set([
+      ...(settings.deleteOrcaChatsWithWorkspace === true ? (['orca-chats'] as const) : []),
+      ...(settings.deleteAgentTranscriptsWithWorkspace === true ? (['transcripts'] as const) : [])
+    ])
   }
 
   isOn(): boolean {
@@ -153,14 +150,8 @@ export class ChatHistorySweepSchedule {
       if (this.resumeAfter === null) {
         this.lastSweptAt = now
       }
-      reportChatHistoryCleanupRun({
-        trigger,
-        outcome: telemetry?.outcome ?? (resumeAfter ? 'budget_resumed' : 'completed'),
-        orcaChatsOn: settings.deleteOrcaChatsWithWorkspace === true,
-        transcriptsOn: settings.deleteAgentTranscriptsWithWorkspace === true,
-        telemetry,
-        elapsedMs: performance.now() - started
-      })
+      const outcome = telemetry?.outcome ?? (resumeAfter ? 'budget_resumed' : 'completed')
+      this.reportRun(trigger, outcome, started, settings, telemetry)
       this.lastAttemptAt = performance.now()
       this.leaveSkipped(orcaChats.skipped ?? [])
       return {
@@ -178,13 +169,7 @@ export class ChatHistorySweepSchedule {
         return {}
       }
       const timedOut = error instanceof ChatHistorySweepTimeout
-      reportChatHistoryCleanupRun({
-        trigger,
-        outcome: timedOut ? 'timed_out' : 'failed',
-        orcaChatsOn: settings.deleteOrcaChatsWithWorkspace === true,
-        transcriptsOn: settings.deleteAgentTranscriptsWithWorkspace === true,
-        elapsedMs: performance.now() - started
-      })
+      this.reportRun(trigger, timedOut ? 'timed_out' : 'failed', started, settings)
       if (timedOut && this.store.getSettings().deleteOrcaChatsWithWorkspace === true) {
         // The timed-out sweep may not have returned its skipped chats yet.
         this.leaveSkipped([...this.skipped, ...this.copied])
@@ -306,14 +291,8 @@ export class ChatHistorySweepSchedule {
     const started = performance.now()
     try {
       const { orcaChats, resumeAfter, telemetry } = await this.runSweep(ids)
-      reportChatHistoryCleanupRun({
-        trigger: 'retry',
-        outcome: telemetry?.outcome ?? (resumeAfter ? 'budget_resumed' : 'completed'),
-        orcaChatsOn: true,
-        transcriptsOn: settings.deleteAgentTranscriptsWithWorkspace === true,
-        telemetry,
-        elapsedMs: performance.now() - started
-      })
+      const outcome = telemetry?.outcome ?? (resumeAfter ? 'budget_resumed' : 'completed')
+      this.reportRun('retry', outcome, started, settings, telemetry)
       if (generation === this.generation) {
         const left = new Set(orcaChats.skipped)
         this.leaveSkipped([...this.skipped].filter((id) => !ids.has(id) || left.has(id)))
@@ -321,13 +300,7 @@ export class ChatHistorySweepSchedule {
     } catch (error) {
       if (!this.signal.aborted) {
         const timedOut = error instanceof ChatHistorySweepTimeout
-        reportChatHistoryCleanupRun({
-          trigger: 'retry',
-          outcome: timedOut ? 'timed_out' : 'failed',
-          orcaChatsOn: true,
-          transcriptsOn: settings.deleteAgentTranscriptsWithWorkspace === true,
-          elapsedMs: performance.now() - started
-        })
+        this.reportRun('retry', timedOut ? 'timed_out' : 'failed', started, settings)
         if (timedOut && generation === this.generation) {
           // The next hourly pass retries from fresh evidence without repeating work on a timer.
           this.lastSweptAt = 0
@@ -337,10 +310,25 @@ export class ChatHistorySweepSchedule {
     }
   }
 
+  private reportRun(
+    trigger: WorkspaceCleanupRunTrigger | 'retry',
+    outcome: ChatHistoryCleanupOutcome,
+    started: number,
+    settings: ReturnType<RuntimeStore['getSettings']>,
+    telemetry?: ChatHistoryCleanupTelemetry
+  ): void {
+    reportChatHistoryCleanupRun({
+      trigger,
+      outcome,
+      orcaChatsOn: settings.deleteOrcaChatsWithWorkspace === true,
+      transcriptsOn: settings.deleteAgentTranscriptsWithWorkspace === true,
+      telemetry,
+      elapsedMs: performance.now() - started
+    })
+  }
+
   private clearSettle(): void {
-    if (this.settleTimer) {
-      clearTimeout(this.settleTimer)
-      this.settleTimer = null
-    }
+    clearTimeout(this.settleTimer ?? undefined)
+    this.settleTimer = null
   }
 }

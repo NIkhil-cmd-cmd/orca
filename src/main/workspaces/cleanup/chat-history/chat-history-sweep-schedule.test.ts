@@ -10,7 +10,9 @@ vi.mock('./deleted-workspace-chat-history', () => ({
   deleteChatHistoryOfDeletedWorkspaces: vi.fn()
 }))
 vi.mock('./deleted-workspace-native-chats', () => ({ listHostNativeChats: vi.fn() }))
-vi.mock('../../../telemetry/deleted-chats-telemetry', () => ({ reportDeletedChatsSweep: () => {} }))
+vi.mock('../../../telemetry/deleted-chats-telemetry', () => ({
+  reportChatHistoryCleanupRun: () => {}
+}))
 
 const empty = { deleted: 0, failed: 0, freedBytes: 0 }
 const swept = { transcripts: empty, orcaChats: empty }

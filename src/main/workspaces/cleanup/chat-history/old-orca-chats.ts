@@ -13,7 +13,7 @@ import type {
   ChatHistorySweepParts
 } from './deleted-workspace-chat-history'
 import { profileStateWriterFailureOutcome } from '../../../persistence/profile-state/writer/profile-state-writer-errors'
-import { reportDeletedChatsSweep } from '../../../telemetry/deleted-chats-telemetry'
+import { reportChatHistoryCleanupRun } from '../../../telemetry/deleted-chats-telemetry'
 import { listHostNativeChats, nativeWorkspaceChats } from './deleted-workspace-native-chats'
 import { readListedFolders, readWorkspaceParents } from './deleted-workspace-folders'
 import { groupChatsByGoneFolder } from './gone-workspace-folder-groups'
@@ -204,13 +204,12 @@ export async function deleteOldOrcaChats(
   } catch (error) {
     console.warn('[workspace-cleanup] Deleting old Orca chats stopped', error)
   }
-  const empty = { deleted: 0, failed: 0, freedBytes: 0 }
-  reportDeletedChatsSweep({
+  reportChatHistoryCleanupRun({
     trigger: 'settings',
+    outcome: !swept ? 'failed' : (swept.telemetry?.outcome ?? 'completed'),
     orcaChatsOn: true,
     transcriptsOn: store.getSettings().deleteAgentTranscriptsWithWorkspace === true,
-    orcaChats: { ...(swept?.orcaChats ?? empty), deleted },
-    transcripts: swept?.transcripts ?? empty,
+    telemetry: swept?.telemetry,
     elapsedMs: performance.now() - started
   })
   if (uncertain || pending.size > 0) {
