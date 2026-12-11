@@ -16,6 +16,18 @@ import { ORCHESTRATION_CONTRACT_VERSION } from '../../../../../../shared/orchest
 import { createOrchestrationRpcHarness } from '../rpc-test-harness'
 import { createRootDispatch } from '../../../../orchestration/db/root-dispatch-test-fixture'
 
+// Local placement stands in for its waits (workspace, launch, preflight), then binds the helper's
+// Task as every local start does first; the test moves the worker during that wait.
+const placement = vi.hoisted(() => ({ wait: async (): Promise<void> => {} }))
+vi.mock('../worker/start/local-worker-start', async (original) => ({
+  ...(await original<object>()),
+  startLocalWorker: async (args: { bindRun: () => unknown }) => {
+    await placement.wait()
+    args.bindRun()
+    return undefined
+  }
+}))
+
 const BRIEF_HANDLE = 'term_brief-before-reboot'
 const NEW_HANDLE = 'term_resumed-after-reboot'
 const NEW_PANE = 'tab_resumed:33333333-3333-4333-8333-333333333333'
@@ -32,6 +44,7 @@ describe('a terminal worker rebound after a restart, calling under its brief han
 
   afterEach(() => {
     harness.cleanup()
+    placement.wait = async () => {}
     liveProcess = NEW_PROCESS
     if (dir) {
       rmSync(dir, { recursive: true, force: true })
@@ -266,11 +279,13 @@ describe('a terminal worker rebound after a restart, calling under its brief han
     })
   })
 
-  it('starts no helper once its terminal runs another process during the start', async () => {
+  it('binds no helper Task once its terminal runs another process during placement', async () => {
     setup()
     const tasks = () => db.db.prepare('SELECT COUNT(*) AS n FROM tasks').get()
     const before = tasks()
-    replaceProcessAfterProof()
+    placement.wait = async () => {
+      liveProcess = 'pty-resumed:inc-replacement'
+    }
 
     await expect(
       harness.call(
@@ -278,7 +293,10 @@ describe('a terminal worker rebound after a restart, calling under its brief han
         { from: BRIEF_HANDLE, spec: 'Check the docs build', agent: 'claude' },
         workerEnv()
       )
-    ).rejects.toMatchObject({ code: 'consumer_fenced' })
+    ).rejects.toMatchObject({
+      code: 'consumer_fenced',
+      message: expect.stringContaining('rebound to another terminal process')
+    })
     expect(tasks()).toEqual(before)
   })
 
