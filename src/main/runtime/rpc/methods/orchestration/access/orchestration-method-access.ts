@@ -131,8 +131,17 @@ export function reboundCallerOf(ctx: object): ReboundWorkerCaller | undefined {
 }
 
 /** Refuses a checked call whose rebound caller moved since the access check, before an effect. */
-export function revalidateReboundCaller(ctx: object): void {
-  refuseMovedReboundCaller(reboundCallers.get(ctx))
+export function revalidateReboundCaller(ctx: object, outcome?: string): void {
+  refuseMovedReboundCaller(reboundCallers.get(ctx), outcome)
+}
+
+/** A copy of a checked call's context that stays pinned to the same rebound caller. */
+export function keepReboundCaller<T extends object>(ctx: object, copy: T): T {
+  const rebound = reboundCallers.get(ctx)
+  if (rebound) {
+    reboundCallers.set(copy, rebound)
+  }
+  return copy
 }
 
 /** A worker a restart resume rebound acts as the terminal it runs in now, under the handle its brief

@@ -102,6 +102,15 @@ describe('a terminal worker rebound after a restart, calling under its brief han
 
   const evidence = { terminalHandle: NEW_HANDLE, paneKey: NEW_PANE, launchToken: 'launch-token' }
   const workerEnv = (): RpcContext => ({ ...ctx, orchestrationCompatibilityEvidence: evidence })
+  const messageCount = () => db.db.prepare('SELECT COUNT(*) AS n FROM messages').get()
+
+  /** The access check's proof sees the rebound process; every later read sees its replacement. */
+  function replaceProcessAfterProof(): void {
+    let proofs = 0
+    vi.mocked(runtime.getTerminalProcessIncarnation).mockImplementation((handle) =>
+      handle === NEW_HANDLE ? (proofs++ === 0 ? NEW_PROCESS : 'pty-resumed:inc-2') : null
+    )
+  }
 
   const workerDone = (taskId: string, dispatchId: string) =>
     harness.call(
@@ -146,7 +155,7 @@ describe('a terminal worker rebound after a restart, calling under its brief han
         ctx
       )
     ).rejects.toMatchObject({ code: 'dispatch_inactive' })
-    expect(db.db.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: 0 })
+    expect(messageCount()).toEqual({ n: 0 })
   })
 
   describe('a status note to its own Run', () => {
@@ -168,11 +177,7 @@ describe('a terminal worker rebound after a restart, calling under its brief han
     it('writes nothing once its terminal runs another process after the access check', async () => {
       const { dispatchId } = setup()
       const runId = db.getDispatchContextById(dispatchId)?.run_id
-      // The access check's proof sees the rebound process; every later read sees its replacement.
-      let proofs = 0
-      vi.mocked(runtime.getTerminalProcessIncarnation).mockImplementation((handle) =>
-        handle === NEW_HANDLE ? (proofs++ === 0 ? NEW_PROCESS : 'pty-resumed:inc-2') : null
-      )
+      replaceProcessAfterProof()
 
       await expect(status(runId)).rejects.toMatchObject({ code: 'consumer_fenced' })
       expect(db.getDispatchContextById(dispatchId)?.progress_note).toBeNull()
@@ -228,6 +233,78 @@ describe('a terminal worker rebound after a restart, calling under its brief han
       await sendNow(peerDispatchId)
       expect(peerMail(peerDispatchId)).toEqual(['heads up'])
     })
+  })
+
+  describe('a reply to its coordinator', () => {
+    function mailFromCoordinator(): string {
+      const { dispatchId } = setup()
+      return db.insertMessage({
+        from: 'term_coord',
+        to: `dispatch:${dispatchId}`,
+        subject: 'Status?',
+        body: 'How far along?',
+        runId: db.getDispatchContextById(dispatchId)?.run_id
+      }).id
+    }
+    const reply = (id: string) =>
+      harness.call('orchestration.reply', { id, from: BRIEF_HANDLE, body: 'On it' }, workerEnv())
+
+    it('stores the reply while its binding holds (control)', async () => {
+      const id = mailFromCoordinator()
+
+      await reply(id)
+      expect(messageCount()).toEqual({ n: 2 })
+    })
+
+    it('stores nothing once its terminal runs another process during the reply', async () => {
+      const id = mailFromCoordinator()
+      replaceProcessAfterProof()
+
+      await expect(reply(id)).rejects.toMatchObject({ code: 'consumer_fenced' })
+      expect(messageCount()).toEqual({ n: 1 })
+      expect(db.getMessageById(id)?.read).toBe(0)
+    })
+  })
+
+  it('starts no helper once its terminal runs another process during the start', async () => {
+    setup()
+    const tasks = () => db.db.prepare('SELECT COUNT(*) AS n FROM tasks').get()
+    const before = tasks()
+    replaceProcessAfterProof()
+
+    await expect(
+      harness.call(
+        'orchestration.workerStart',
+        { from: BRIEF_HANDLE, spec: 'Check the docs build', agent: 'claude' },
+        workerEnv()
+      )
+    ).rejects.toMatchObject({ code: 'consumer_fenced' })
+    expect(tasks()).toEqual(before)
+  })
+
+  it('sends no group mail once its terminal runs another process while statuses are read', async () => {
+    const { dispatchId } = setup()
+    const runId = db.getDispatchContextById(dispatchId)?.run_id
+    const peerTask = db.createTask({ spec: 'peer', runId })
+    createRootDispatch(
+      db,
+      peerTask.id,
+      'term_peer',
+      'tab_peer:55555555-5555-4555-8555-555555555555'
+    )
+    vi.spyOn(runtime, 'getAgentStatusForHandle').mockImplementation(async () => {
+      liveProcess = 'pty-resumed:inc-replacement'
+      return 'idle'
+    })
+
+    await expect(
+      harness.call(
+        'orchestration.send',
+        { from: BRIEF_HANDLE, to: '@idle', type: 'status', subject: 'anyone free?' },
+        workerEnv()
+      )
+    ).rejects.toMatchObject({ code: 'consumer_fenced' })
+    expect(messageCount()).toEqual({ n: 0 })
   })
 
   it('reads its Dispatch mail, and a refused proof reads nothing even with a pane key', async () => {

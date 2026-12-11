@@ -119,7 +119,7 @@ export async function sendGroupMessage(args: {
   senderRunId: string | undefined
   explicitRunId: string | undefined
   legacyCoordinatorRunId: string | undefined
-  revalidateLegacyCoordinator: (() => string) | undefined
+  revalidateLegacyCoordinator: (() => void) | undefined
   recordMutationReceipt: ((receipt: unknown) => void) | undefined
   withSendWarnings: SendReceipt
 }): Promise<unknown> {

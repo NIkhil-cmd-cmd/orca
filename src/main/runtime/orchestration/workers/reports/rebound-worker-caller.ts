@@ -112,12 +112,27 @@ function holdsReboundBinding(
 }
 
 /** Refuses a rebound caller whose pinned binding moved since the access check, before any effect. */
-export function refuseMovedReboundCaller(rebound: ReboundWorkerCaller | null | undefined): void {
+export function refuseMovedReboundCaller(
+  rebound: ReboundWorkerCaller | null | undefined,
+  outcome = 'Nothing was done.'
+): void {
   if (rebound && !rebound.current()) {
     throw new OrchestrationError(
       'consumer_fenced',
-      'This worker was rebound to another terminal process while the call ran. Nothing was done.',
+      `This worker was rebound to another terminal process while the call ran. ${outcome}`,
       { effectsApplied: false }
     )
+  }
+}
+
+/** Refuses a rebound sender that moved; the returned check refuses it again, with `also`, after a later wait. */
+export function refuseMovedReboundSender(
+  rebound: ReboundWorkerCaller | null | undefined,
+  also?: () => unknown
+): () => void {
+  refuseMovedReboundCaller(rebound)
+  return () => {
+    refuseMovedReboundCaller(rebound)
+    also?.()
   }
 }

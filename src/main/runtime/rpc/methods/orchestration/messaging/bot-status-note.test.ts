@@ -5,6 +5,7 @@ import { createOrchestrationRpcHarness } from '../rpc-test-harness'
 import type { RpcContext } from '../../../core'
 import { BOT_REQUEST_OUTCOME_METHOD } from '../../bots-request-outcome'
 import type * as RecipientRouting from './recipient-routing'
+import type * as MethodAccess from '../access/orchestration-method-access'
 import {
   caller,
   DOCS_CHAT,
@@ -32,6 +33,28 @@ vi.mock(
   '../../../../../bots/bot-chat-status-line',
   async () => (await import('./bot-recipient.test-fixture')).botChatStatusLineMock
 )
+// Set once the status names its item: a restart-rebound sender's binding moved from then on.
+const rebind = vi.hoisted(() => ({ movedAfterItemLookup: false }))
+vi.mock('../access/orchestration-method-access', async (original) => {
+  const actual = await original<typeof MethodAccess>()
+  const { refuseMovedReboundCaller } =
+    await import('../../../../orchestration/workers/reports/rebound-worker-caller')
+  const moved = {
+    dispatchId: 'ctx_moved',
+    handle: 'term_moved',
+    paneKey: 'tab_moved:66666666-6666-4666-8666-666666666666',
+    processIncarnation: 'pty-moved:inc-1',
+    consumerGeneration: 2,
+    current: () => false
+  }
+  return {
+    ...actual,
+    revalidateReboundCaller: (ctx: object, outcome?: string) =>
+      rebind.movedAfterItemLookup
+        ? refuseMovedReboundCaller(moved, outcome)
+        : actual.revalidateReboundCaller(ctx, outcome)
+  }
+})
 vi.mock('./recipient-routing', async (original) =>
   (await import('./bot-recipient.test-fixture')).recipientRoutingMock(
     await original<typeof RecipientRouting>()
@@ -60,6 +83,7 @@ describe('a bot status to another bot is recorded on its item, not delivered', (
     vi.spyOn(mail.runtime.botItems, 'chatRootOf').mockImplementation((id) => id)
   })
   afterEach(() => {
+    rebind.movedAfterItemLookup = false
     sessionsOf.ranger!.pop()
     items.dispose()
     vi.restoreAllMocks()
@@ -130,6 +154,28 @@ describe('a bot status to another bot is recorded on its item, not delivered', (
     expect(comments(uid)).toHaveLength(1)
     expect(messageCount()).toEqual({ n: 0 })
     expect(mail.runtime.notifyMessageArrived).not.toHaveBeenCalled()
+  })
+
+  it('records nothing when its sender is refused after the item lookup', async () => {
+    const { uid } = addItem('Mine')
+    const number = items.get(uid)!.number
+    const remote = memoryBotItemsRemote(items)
+    vi.spyOn(mail.runtime.botItems, 'store').mockReturnValue({
+      ...remote,
+      byNumber: async (...args: Parameters<typeof remote.byNumber>) => {
+        rebind.movedAfterItemLookup = true
+        return remote.byNumber(...args)
+      }
+    })
+
+    await expect(
+      mail.send(RANGER_THREAD, { to: 'bot:Docs', type: 'status', item: String(number), body: 'b' })
+    ).rejects.toMatchObject({
+      code: 'consumer_fenced',
+      message: expect.stringMatching(/rebound to another terminal process.*Nothing was done\.$/)
+    })
+    expect(comments(uid)).toHaveLength(0)
+    expect(messageCount()).toEqual({ n: 0 })
   })
 
   it('skips closed items and keeps the same-chat refusal', async () => {

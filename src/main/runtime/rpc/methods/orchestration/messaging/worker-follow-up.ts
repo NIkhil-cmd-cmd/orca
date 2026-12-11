@@ -25,6 +25,7 @@ import {
 } from '../../../../orchestration/terminal-authority/release/worker-terminal-ownership'
 import type { RpcContext } from '../../../core'
 import { startWorker } from '../worker/worker-start-method'
+import { keepReboundCaller } from '../access/orchestration-method-access'
 import {
   chooseWorkerFollowUpPlacement,
   type WorkerFollowUpDelivery
@@ -193,7 +194,7 @@ export async function startWorkerFollowUp(args: {
         ...(args.forQuestion !== undefined ? { forQuestion: args.forQuestion } : {})
       },
       // The send's own receipt is already pending; the follow-up only names what it accepted.
-      { ...ctx, orchestrationMutation: undefined },
+      keepReboundCaller(ctx, { ...ctx, orchestrationMutation: undefined }),
       {
         ...workerFollowUpArguments(args.plan),
         place: async (assertCreatorCurrent) => {

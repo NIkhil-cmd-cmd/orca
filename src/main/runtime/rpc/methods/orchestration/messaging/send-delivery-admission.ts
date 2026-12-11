@@ -158,13 +158,15 @@ export function admitPointToPointDelivery(
     !federated && params.delivery === 'immediate'
       ? admitImmediateDispatchDelivery(ctx, to, type, dispatchId)
       : admitQueuedTerminalDelivery(runtime, runtime.getOrchestrationDb(), to, type, federated)
-  // A restart-rebound sender is proven again after the wait, before its mail is stored.
-  return admitted instanceof Promise
-    ? admitted.then((taken) => {
-        revalidateReboundCaller(ctx)
-        return taken
-      })
-    : admitted
+  // A restart-rebound sender is proven again after any wait, before its mail is stored.
+  if (!(admitted instanceof Promise)) {
+    revalidateReboundCaller(ctx)
+    return admitted
+  }
+  return admitted.then((taken) => {
+    revalidateReboundCaller(ctx)
+    return taken
+  })
 }
 
 export function finishPointToPointReceipt(

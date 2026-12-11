@@ -177,7 +177,7 @@ export function withPeerMailSend<R>(
     }
     const attested = ctx.orchestrationCompatibilityCallerAuthority
     // A restart-rebound sender is proven again after each wait, before the paired send's effects.
-    const revalidateCaller = () => revalidateReboundCaller(ctx)
+    const revalidateCaller = () => revalidateReboundCaller(ctx, 'No message was sent.')
     if (onClient !== undefined) {
       return sendClientAsk({
         params: { ...params, onClient },

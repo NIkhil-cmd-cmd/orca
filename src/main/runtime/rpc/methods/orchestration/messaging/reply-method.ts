@@ -7,7 +7,10 @@ import { resolveBareOrchestrationRecipient } from './recipient-routing'
 import { isOrcaSessionId } from '../../../../../../shared/agent-session/identity/orca-session-address'
 import { ORCA_SESSION_ADDRESS_PREFIX } from '../../../../../../shared/agent-session/identity/orca-session-address-prefix'
 import { answerSenderRelayReport } from '../../../../orchestration/mailbox/senders/answer-sender-relay-report'
-import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+import {
+  defineOrchestrationMethod,
+  revalidateReboundCaller
+} from '../access/orchestration-method-access'
 import { deliverQuestionAnswer } from '../../../../orchestration/mailbox/questions/question-answer-delivery'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { orchestrationCallerIdentity } from '../runs/run-scope'
@@ -61,11 +64,9 @@ export const ORCHESTRATION_REPLY_METHOD = defineOrchestrationMethod({
     replayMutationNudge(runtime, nudge)
     return { receipt: stripMutationReplayNudge(replayedMutationReceipt) }
   },
-  handler: async (
-    params,
-    { orchestrationCaller, runtime, recordMutationReceipt, orchestrationMutation, signal },
-    access
-  ) => {
+  handler: async (params, context, access) => {
+    const { orchestrationCaller, runtime, recordMutationReceipt, orchestrationMutation, signal } =
+      context
     const db = runtime.getOrchestrationDb()
     const { original } = access
     if (access.kind === 'helper') {
@@ -147,7 +148,8 @@ export const ORCHESTRATION_REPLY_METHOD = defineOrchestrationMethod({
         params,
         orchestrationCaller,
         orchestrationMutation,
-        recordMutationReceipt
+        recordMutationReceipt,
+        revalidateCaller: () => revalidateReboundCaller(context, 'No reply was sent.')
       })
     }
     if (params.on !== undefined) {
@@ -190,6 +192,8 @@ export const ORCHESTRATION_REPLY_METHOD = defineOrchestrationMethod({
     )?.id
     // Read before the reply is stored, so a reply to one's own mail never counts as newer mail.
     const supersededWarning = supersededReplyWarning(db, original)
+    // The awaits above may have let a restart resume move a rebound caller's Dispatch.
+    revalidateReboundCaller(context)
     // The answer's record and its mail commit together, so a crash between them can't keep one alone.
     const reply = runLifecycleWriteTransaction(db.db, 'reply_with_answer', () => {
       refuseLegacyAttachedRecipient(runtime, db, recipient.to, 'No reply was sent.')

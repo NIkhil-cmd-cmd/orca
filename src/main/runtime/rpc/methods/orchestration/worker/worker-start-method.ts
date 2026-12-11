@@ -2,7 +2,10 @@ import { stopHelperAfterStart } from './worker-stop'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import type { z } from 'zod'
 import { notShared, type RpcContext } from '../../../core'
-import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+import {
+  defineOrchestrationMethod,
+  revalidateReboundCaller
+} from '../access/orchestration-method-access'
 import { startFederatedWorker } from '../../../../orchestration/legacy-remote-home/federated-worker-start'
 import { startLocalWorker } from './start/local-worker-start'
 import type { WorkerFollowUp } from './follow-up/worker-follow-up-placement'
@@ -91,6 +94,11 @@ export async function startWorker(
   )
   const { params, followUp, coordinator, bindRun, helperCreator, taskDeps, existingTask, withRun } =
     prepared
+  // Rechecked as the Task binds, after the awaits that may let a restart resume move a rebound caller.
+  const checkedRun = () => {
+    revalidateReboundCaller(ctx)
+    return bindRun().run
+  }
   const db = runtime.getOrchestrationDb()
   const { linkedParams, withLink } = prepareWorkerQuestionLink(
     db,
@@ -105,7 +113,7 @@ export async function startWorker(
       params: linkedParams,
       runtime,
       db,
-      bindRunId: () => bindRun().run.id,
+      bindRunId: () => checkedRun().id,
       task: existingTask,
       taskDeps,
       orchestrationMutation,
@@ -123,7 +131,7 @@ export async function startWorker(
     },
     runtime,
     db,
-    bindRun: () => bindRun().run,
+    bindRun: checkedRun,
     taskDeps,
     coordinator,
     callerSession: orchestrationCaller,
