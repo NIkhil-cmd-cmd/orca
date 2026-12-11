@@ -14,12 +14,14 @@ import {
   sweepDeletedWorkspaceChatHistory
 } from './deleted-workspace-chat-history'
 import { forgetHostNativeChats } from './deleted-workspace-native-chats'
+import { OldOrcaChats } from './old-orca-chats'
 
 const host = vi.hoisted(() => ({
   deps: {
     store: {
       readOnly: false,
       listRecords: vi.fn<() => AgentSessionRecord[]>(() => []),
+      chatBytes: vi.fn(async (ids: readonly string[]) => new Map(ids.map((id) => [id, 1024]))),
       forgetIdleChat: vi.fn(
         async (_forget: unknown, should: () => Promise<boolean>, starting?: () => void) => {
           const deleted = await should()
@@ -146,6 +148,19 @@ it('stops between native chat folders when their sweep budget is spent', async (
     { budgetEndsAt: 0 }
   )
   expect(result.orcaChats.deleted).toBe(1)
+})
+
+it('rejects a preview after its expiresAt deadline passes', async () => {
+  const { store, signal } = selectedChatsFixture()
+  const readSettings = store.getSettings
+  store.getSettings = () => ({ ...readSettings(), deleteOrcaChatsWithWorkspace: false })
+  const oldChats = new OldOrcaChats(store, signal, new ChatHistorySweepSchedule(store, signal))
+  const preview = await oldChats.preview()
+  expect(preview).not.toBeNull()
+  vi.spyOn(Date, 'now').mockReturnValue(preview!.expiresAt)
+  await expect(oldChats.delete(preview!.previewId, preview!.expiresAt + 60_000)).resolves.toEqual({
+    status: 'expired'
+  })
 })
 
 const folderChat = (

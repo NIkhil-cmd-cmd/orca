@@ -124,7 +124,7 @@ export class OldOrcaChats {
 
   async delete(previewId: string, replyBy: number): Promise<OldOrcaChatsDeletion> {
     const preview = this.oldChatsPreview
-    if (preview?.result.previewId !== previewId) {
+    if (preview?.result.previewId !== previewId || Date.now() >= preview.result.expiresAt) {
       return { status: 'expired' }
     }
     this.oldChatsPreview = null
@@ -207,7 +207,7 @@ export async function deleteOldOrcaChats(
   reportChatHistoryCleanupRun({
     trigger: 'settings',
     outcome: !swept ? 'failed' : (swept.telemetry?.outcome ?? 'completed'),
-    orcaChatsOn: true,
+    orcaChatsOn: store.getSettings().deleteOrcaChatsWithWorkspace === true,
     transcriptsOn: store.getSettings().deleteAgentTranscriptsWithWorkspace === true,
     telemetry: swept?.telemetry,
     elapsedMs: performance.now() - started

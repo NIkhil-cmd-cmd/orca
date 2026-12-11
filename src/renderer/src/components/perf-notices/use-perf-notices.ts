@@ -178,6 +178,7 @@ function startPerfNoticeLoop(): () => void {
       const now = Date.now()
       if (retainedNotice && retainedNotice.expiresAt <= now) {
         retainedNotice = null
+        tracking.chatHistoryMeasuredAt = 0
       }
       const notice = retainedNotice ?? (await nextNotice(now, blocked, tracking))
       const shownAt = Date.now()
